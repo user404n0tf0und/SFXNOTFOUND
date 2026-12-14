@@ -29,10 +29,11 @@ jobs:
         run: |
           TAG="v$(node -p "require('./package.json').version")"
           echo "TAG=$TAG" >> "$GITHUB_ENV"
+          node scripts/release-notes.js > notes.md   # this version's section of CHANGELOG.md
           if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "Release $TAG already exists"
+            gh release edit "$TAG" --notes-file notes.md
           else
-            gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "SFXNOTFOUND $TAG" --notes "SFXNOTFOUND $TAG"
+            gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "SFXNOTFOUND $TAG" --notes-file notes.md
           fi
 
       - name: Build installer and publish to GitHub Releases

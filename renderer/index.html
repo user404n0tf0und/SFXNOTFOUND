@@ -170,6 +170,21 @@
     </div>
   </div>
 
+  <!-- What's new modal -->
+  <div id="newsModal" class="modal hidden">
+    <div class="modal-card glass">
+      <div class="modal-head">
+        <h3 id="newsTitle">What's new</h3>
+        <button class="wbtn" data-close><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+      </div>
+      <div class="form news" id="newsBody"></div>
+      <div class="modal-foot">
+        <div class="spacer"></div>
+        <button class="btn primary" data-close>Got it</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Add from link modal -->
   <div id="linkModal" class="modal hidden">
     <div class="modal-card glass">
@@ -240,7 +255,7 @@
           </div>
         </div>
         <div class="field">
-          <span>Updates <small id="verLbl"></small></span>
+          <span>Updates <small id="verLbl"></small> <button id="newsBtn" class="link-btn" style="margin-left:auto">What's new</button></span>
           <div class="hotkey-row">
             <div id="updStatus" class="upd-status">Updates install automatically.</div>
             <button id="updCheck" class="btn small">Check now</button>

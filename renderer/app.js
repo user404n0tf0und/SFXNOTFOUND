@@ -686,6 +686,39 @@ $('#closeBtn').onclick = () => window.gb.win.close();
 $('#pinBtn').onclick = () => { S().pinned = !S().pinned; window.gb.win.top(S().pinned); $('#pinBtn').classList.toggle('on', S().pinned); toast(S().pinned ? 'Always on top: on' : 'Always on top: off'); save(); };
 $('.titlebar').addEventListener('dblclick', (e) => { if (!e.target.closest('.win-btns')) window.gb.win.max(); });
 
+/* ---------------- what's new ---------------- */
+const cmpVer = (a, b) => { const x = a.split('.').map(Number), y = b.split('.').map(Number); for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) - (y[i] || 0); return 0; };
+function parseChangelog(md) {
+  return md.split(/^## /m).slice(1).map((chunk) => {
+    const [head, ...rest] = chunk.split('\n');
+    return { version: head.trim(), body: rest.join('\n').trim() };
+  }).filter((x) => /^\d+\.\d+\.\d+$/.test(x.version));
+}
+function mdToHtml(md) {
+  const inline = (t) => esc(t).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/`(.+?)`/g, '<code>$1</code>');
+  let html = '', inList = false;
+  for (const line of md.split('\n')) {
+    const li = /^\s*[-*]\s+(.*)$/.exec(line), h = /^###\s+(.*)$/.exec(line);
+    if (!li && inList) { html += '</ul>'; inList = false; }
+    if (h) html += `<h4>${inline(h[1])}</h4>`;
+    else if (li) { if (!inList) { html += '<ul>'; inList = true; } html += `<li>${inline(li[1])}</li>`; }
+    else if (line.trim()) html += `<p>${inline(line)}</p>`;
+  }
+  return html + (inList ? '</ul>' : '');
+}
+async function showNews(fromVersion) {
+  const all = parseChangelog(await window.gb.changelog());
+  const cur = await window.gb.version();
+  let list = fromVersion ? all.filter((x) => cmpVer(x.version, fromVersion) > 0 && cmpVer(x.version, cur) <= 0) : all;
+  list = list.slice(0, fromVersion ? 5 : 20);
+  if (!list.length) return;
+  $('#newsTitle').textContent = fromVersion ? `Updated to v${cur}` : "What's new";
+  $('#newsBody').innerHTML = list.map((x, i) => `<div class="ver">v${esc(x.version)}${i === 0 && x.version === cur ? ' <small>current</small>' : ''}</div>${mdToHtml(x.body)}`).join('');
+  $$('.modal').forEach((m) => m.classList.add('hidden'));
+  $('#newsModal').classList.remove('hidden');
+}
+$('#newsBtn').addEventListener('click', () => showNews(null));
+
 /* ---------------- updates ---------------- */
 let updDismissed = false;
 function showUpd(u) {
@@ -746,6 +779,11 @@ $('#updCheck').addEventListener('click', async () => {
   await applyOutputs();
   syncHotkeys();
   requestAnimationFrame(tick);
+  // After an update, show what changed (once). Fresh installs skip this.
+  const cur = await window.gb.version();
+  const seen = S().lastSeenVersion || (lib.sounds.length ? '1.2.1' : null);
+  if (seen && cmpVer(cur, seen) > 0) setTimeout(() => showNews(seen), 900);
+  S().lastSeenVersion = cur; save();
   // fill in durations for anything missing
   for (const s of lib.sounds) if (!s.duration) { s.duration = await probeDuration(s); }
   renderGrid(); save();

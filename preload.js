@@ -15,6 +15,7 @@ contextBridge.exposeInMainWorld('gb', {
   setHotkeys: (map) => ipcRenderer.invoke('hotkeys:set', map),
   onHotkey: (cb) => ipcRenderer.on('hotkey', (_e, id) => cb(id)),
   version: () => ipcRenderer.invoke('app:version'),
+  changelog: () => ipcRenderer.invoke('app:changelog'),
   checkUpdate: () => ipcRenderer.invoke('update:check'),
   installUpdate: () => ipcRenderer.send('update:install'),
   onUpdate: (cb) => ipcRenderer.on('update', (_e, u) => cb(u)),

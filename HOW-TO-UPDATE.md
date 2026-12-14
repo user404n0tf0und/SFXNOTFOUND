@@ -54,8 +54,18 @@ release major    → big change      (1.1.0 → 2.0.0)
 
 That's it. GitHub builds it, and every installed SFXNOTFOUND picks it up within a few hours, or right away on its next launch.
 
-**Optional: patch notes.** On GitHub go to Releases, click the pencil on the new release, and write what changed.
-The first lines show up in the update banner.
+**Patch notes.** Before releasing, add a section to the top of `CHANGELOG.md`:
+
+```
+## 1.3.1
+
+### Fixed
+- Fixed an issue where ...
+```
+
+The version number must match the one you're releasing. The build copies that section onto the GitHub release,
+the update banner shows the first line, and the app shows the full notes in a "What's new" window after updating.
+House style: describe the bug exactly as it happened, in a completely serious tone.
 
 ---
 

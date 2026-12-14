@@ -25,7 +25,8 @@
       "main.js",
       "preload.js",
       "renderer/**/*",
-      "build/icon.png"
+      "build/icon.png",
+      "CHANGELOG.md"
     ],
     "win": {
       "icon": "build/icon.ico",

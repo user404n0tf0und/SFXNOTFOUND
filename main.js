@@ -330,6 +330,7 @@ app.whenReady().then(() => {
   ipcMain.on('win:top', (_e, on) => win.setAlwaysOnTop(!!on));
 
   ipcMain.handle('app:version', () => app.getVersion());
+  ipcMain.handle('app:changelog', () => { try { return fs.readFileSync(path.join(__dirname, 'CHANGELOG.md'), 'utf8'); } catch { return ''; } });
   ipcMain.handle('update:check', () => checkForUpdates(true));
   ipcMain.on('update:install', () => {
     updateReady = false;
@@ -369,6 +370,8 @@ async function checkForUpdates(manual) {
 function notesText(n) {
   if (!n) return '';
   const raw = Array.isArray(n) ? n.map((x) => x.note || '').join('\n') : String(n);
+  const li = /<li>([\s\S]*?)<\/li>/i.exec(raw) || /^\s*[-*]\s+(.+)$/m.exec(raw);
+  if (li) return li[1].replace(/<[^>]+>/g, '').replace(/\*\*/g, '').replace(/\s+/g, ' ').trim().slice(0, 220);
   return raw.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 220);
 }
 
