@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; media-src 'self' gbsound:; connect-src 'self' gbsound:; style-src 'self' 'unsafe-inline'; img-src 'self' data:;" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; media-src 'self' gbsound:; connect-src 'self' gbsound:; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:;" />
 <title>SFXNOTFOUND</title>
 <link rel="stylesheet" href="style.css" />
 </head>
@@ -73,6 +73,9 @@
         <button id="settingsBtn" class="btn icon" title="Settings">
           <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
         </button>
+        <button id="linkBtn" class="btn icon" title="Add from link">
+          <svg viewBox="0 0 24 24"><path d="M10 14a5 5 0 0 0 7.07 0l3-3a5 5 0 0 0-7.07-7.07l-1.5 1.5"/><path d="M14 10a5 5 0 0 0-7.07 0l-3 3a5 5 0 0 0 7.07 7.07l1.5-1.5"/></svg>
+        </button>
         <button id="addBtn" class="btn primary">
           <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
           Add sounds
@@ -86,7 +89,7 @@
             <svg viewBox="0 0 24 24"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
           </div>
           <h2>No sounds yet</h2>
-          <p>Drop your <b>.mp3</b> files or a <b>.sfxpack</b> anywhere on this window, or hit the button.</p>
+          <p>Drop your <b>.mp3</b> files, video clips or a <b>.sfxpack</b> anywhere on this window, or hit the button.</p>
           <button class="btn primary" id="emptyAdd"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>Add sounds</button>
         </div>
       </div>
@@ -163,6 +166,33 @@
         <div class="spacer"></div>
         <button id="edPreview" class="btn"><svg viewBox="0 0 24 24"><path d="M7 5l12 7-12 7z"/></svg>Preview</button>
         <button id="edSave" class="btn primary">Save</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Add from link modal -->
+  <div id="linkModal" class="modal hidden">
+    <div class="modal-card glass">
+      <div class="modal-head">
+        <h3>Add from link</h3>
+        <button class="wbtn" data-close><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+      </div>
+      <div class="form">
+        <label class="field">
+          <span>Link to an audio or video file</span>
+          <input id="linkUrl" type="text" placeholder="https://cdn.discordapp.com/attachments/…/bruh.mp3" spellcheck="false" />
+        </label>
+        <div id="linkMsg" class="link-msg"></div>
+        <div class="tip glass-inner">
+          <b>Works with direct file links:</b> a Discord attachment (right-click the file → <i>Copy Link</i>), or any link ending in .mp3, .wav, .mp4 and so on.
+          Video gets turned into audio automatically.<br />
+          <b>Medal clips:</b> Medal already saves them as .mp4 on your PC, so just drag the clip into this window.
+        </div>
+      </div>
+      <div class="modal-foot">
+        <div class="spacer"></div>
+        <button class="btn" data-close>Cancel</button>
+        <button id="linkGo" class="btn primary">Add</button>
       </div>
     </div>
   </div>

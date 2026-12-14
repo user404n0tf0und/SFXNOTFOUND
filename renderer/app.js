@@ -260,7 +260,7 @@ function renderAll() { renderCats(); renderGrid(); $('#stopKey').textContent = S
 /* ---------------- hotkeys ---------------- */
 async function syncHotkeys() {
   const map = {};
-  lib.sounds.forEach((s) => { if (s.hotkey) map[s.hotkey] = s.id; });
+  lib.sounds.forEach((s) => { if (s.hotkey && !isBareTypingAccel(s.hotkey)) map[s.hotkey] = s.id; });
   if (S().stopKey) map[S().stopKey] = '__stop';
   const failed = await window.gb.setHotkeys(map);
   if (failed.length) toast(`Hotkey taken by another app: ${failed.map(prettyKey).join(', ')}`);
@@ -278,29 +278,25 @@ const CODE_MAP = {
   NumpadAdd: 'numadd', NumpadSubtract: 'numsub', NumpadMultiply: 'nummult', NumpadDivide: 'numdiv', NumpadDecimal: 'numdec', NumpadEnter: 'Enter',
   Pause: 'Pause', ScrollLock: 'Scrolllock', PrintScreen: 'PrintScreen'
 };
-function eventToAccel(e) {
-  let key = null;
-  const c = e.code;
-  if (/^Key[A-Z]$/.test(c)) key = c.slice(3);
-  else if (/^Digit\d$/.test(c)) key = c.slice(5);
-  else if (/^Numpad\d$/.test(c)) key = 'num' + c.slice(6);
-  else if (/^F\d{1,2}$/.test(c)) key = c;
-  else if (CODE_MAP[c]) key = CODE_MAP[c];
-  if (!key) return null;
-  const mods = [];
-  if (e.ctrlKey) mods.push('Ctrl');
-  if (e.altKey) mods.push('Alt');
-  if (e.shiftKey) mods.push('Shift');
-  if (e.metaKey) mods.push('Super');
-  return [...mods, key].join('+');
+function keyName(code) {
+  if (/^Key[A-Z]$/.test(code)) return code.slice(3);
+  if (/^Digit\d$/.test(code)) return code.slice(5);
+  if (/^Numpad\d$/.test(code)) return 'num' + code.slice(6);
+  if (/^F\d{1,2}$/.test(code)) return code;
+  return CODE_MAP[code] || null;
 }
+const MOD_CODES = { ControlLeft: 'Ctrl', ControlRight: 'Ctrl', AltLeft: 'Alt', AltRight: 'Alt', ShiftLeft: 'Shift', ShiftRight: 'Shift', MetaLeft: 'Super', MetaRight: 'Super' };
+const MOD_ORDER = ['Ctrl', 'Alt', 'Shift', 'Super'];
+// keys you type with: binding one of these on its own would hijack it in every app
+const isTypingKey = (k) => /^[A-Z0-9]$/.test(k) || ['Space', 'Tab', 'Enter', 'Backspace', 'Delete', 'Insert', 'Home', 'End', 'PageUp', 'PageDown', 'Up', 'Down', 'Left', 'Right', '-', '=', '[', ']', '\\', ';', "'", ',', '.', '/', '`'].includes(k);
+const isBareTypingAccel = (acc) => !!acc && !acc.includes('+') && isTypingKey(acc);
 
-let capturing = null; // { btn, onSet }
+let capturing = null; // { btn, onSet, mods:Set }
 function startCapture(btn, onSet) {
   if (capturing) endCapture();
-  capturing = { btn, onSet };
+  capturing = { btn, onSet, mods: new Set() };
   btn.classList.add('rec');
-  btn.textContent = 'Press a key combo… (Esc to cancel)';
+  btn.textContent = 'Press a combo, e.g. Ctrl + I  (Esc cancels)';
   window.gb.setHotkeys({}); // release global keys so we can record them
 }
 function endCapture() {
@@ -313,17 +309,33 @@ function paintKeyBtn(btn, acc) {
   btn.classList.toggle('has', !!acc);
   btn.textContent = acc ? prettyKey(acc) : 'Click, then press keys';
 }
+function heldMods(e) {
+  const m = new Set(capturing ? capturing.mods : []);
+  if (e.ctrlKey) m.add('Ctrl'); if (e.altKey) m.add('Alt'); if (e.shiftKey) m.add('Shift'); if (e.metaKey) m.add('Super');
+  return MOD_ORDER.filter((x) => m.has(x));
+}
 document.addEventListener('keydown', (e) => {
   if (!capturing) return;
   e.preventDefault(); e.stopPropagation();
   if (e.code === 'Escape') { const { btn, onSet } = capturing; endCapture(); onSet(undefined, btn); return; }
-  const acc = eventToAccel(e);
-  if (!acc) return; // modifier only, keep waiting
+  // Modifiers "stick" while recording: hold Ctrl and press I, or tap Ctrl then I, both give Ctrl + I
+  if (MOD_CODES[e.code]) {
+    capturing.mods.add(MOD_CODES[e.code]);
+    capturing.btn.textContent = heldMods(e).join(' + ') + ' + …';
+    return;
+  }
+  const key = keyName(e.code);
+  if (!key) return;
+  const mods = heldMods(e);
+  if (!mods.length && isTypingKey(key)) {
+    capturing.btn.textContent = `"${key}" alone would block typing. Add Ctrl, Alt or Shift`;
+    return; // keep recording
+  }
+  const acc = [...mods, key].join('+');
   const { btn, onSet } = capturing;
   endCapture();
   onSet(acc, btn);
-  const bare = !/Ctrl|Alt|Shift|Super/.test(acc) && !/^F\d|^num/.test(acc);
-  if (bare) toast('Heads up: a bare key blocks that key in every app. Add Ctrl/Alt/Shift or use Numpad/F-keys.');
+  if (!mods.length && /^num/.test(key)) toast('Numpad key without Ctrl/Alt: that key stops typing numbers while SFXNOTFOUND runs');
 }, true);
 
 /* ---------------- edit modal ---------------- */
@@ -450,8 +462,46 @@ function probeDuration(sound) {
     setTimeout(() => res(0), 5000);
   });
 }
+/* ---------------- converting video clips / other formats to MP3 ---------------- */
+function encodeMp3(audioBuf, onProgress) {
+  return new Promise((resolve, reject) => {
+    const w = new Worker('convert-worker.js');
+    const channels = [];
+    for (let c = 0; c < Math.min(2, audioBuf.numberOfChannels); c++) channels.push(audioBuf.getChannelData(c).slice());
+    w.onmessage = (e) => {
+      if (e.data.progress != null) onProgress(e.data.progress);
+      if (e.data.done) { w.terminate(); resolve(e.data.done); }
+      if (e.data.error) { w.terminate(); reject(new Error(e.data.error)); }
+    };
+    w.onerror = (e) => { w.terminate(); reject(new Error(e.message)); };
+    w.postMessage({ channels, sampleRate: audioBuf.sampleRate, kbps: 192 }, channels.map((c) => c.buffer));
+  });
+}
+async function convertItem(it) {
+  try {
+    toast(`Converting "${it.name}"…`);
+    const res = await fetch(soundUrl(it));
+    const buf = await ctxMain.decodeAudioData(await res.arrayBuffer());
+    const mp3 = await encodeMp3(buf, (p) => toast(`Converting "${it.name}"… ${p}%`));
+    it.file = await window.gb.saveConverted(it.id, it.file, mp3);
+    it.convert = false;
+    return true;
+  } catch (e) {
+    console.warn('convert failed', e);
+    window.gb.discardFile(it.file);
+    toast(`Couldn't get audio out of "${it.name}". The file may have no sound track, or the format isn't supported.`);
+    return false;
+  }
+}
+
 async function addImported(items) {
-  if (!items.length) { toast('No audio files found (.mp3, .wav, .ogg, .m4a…)'); return; }
+  const errs = items.filter((i) => i.error);
+  if (errs.length) toast(errs.map((e) => e.error).join(' · '));
+  items = items.filter((i) => !i.error);
+  const ok = [];
+  for (const it of items) if (!it.convert || await convertItem(it)) ok.push(it);
+  items = ok;
+  if (!items.length) { if (!errs.length) toast('No audio or video files found'); return; }
   const cat = (filterCat !== '__all' && filterCat !== '__fav') ? filterCat : '';
   for (const it of items) {
     const m = it.meta || {};
@@ -563,6 +613,38 @@ $('#addBtn').addEventListener('click', pickAndAdd);
 $('#emptyAdd').addEventListener('click', pickAndAdd);
 $('#stopBtn').addEventListener('click', stopAll);
 $('#settingsBtn').addEventListener('click', openSettings);
+const LINK_TIPS = {
+  YouTube: "YouTube doesn't allow downloading from its site, so those links can't be added. Got the sound as a file? Drop it in.",
+  Medal: 'Medal links are web pages, not files. Medal already saves your clips as .mp4 on your PC: find your clips folder in the Medal settings, then drag the clip into this window.',
+  TikTok: "TikTok links are web pages, and TikTok doesn't allow downloading from its site. Got the sound as a file? Drop it in.",
+  Spotify: "Spotify songs are copy-protected and can't be added. Use an MP3 you own.",
+  SoundCloud: "SoundCloud links are web pages. If the artist allows downloads, download the file first and drop it in.",
+  Instagram: "Instagram links are web pages, and Instagram doesn't allow downloading from its site.",
+  'that site': "That link is a web page, not a file. Paste a link that ends in the file itself (like .mp3 or .mp4), or download it and drop it in."
+};
+function openLink() {
+  $('#linkUrl').value = ''; $('#linkMsg').textContent = ''; $('#linkMsg').className = 'link-msg';
+  $('#linkGo').disabled = false; $('#linkGo').textContent = 'Add';
+  $('#linkModal').classList.remove('hidden'); setTimeout(() => $('#linkUrl').focus(), 30);
+}
+async function addFromLink() {
+  const url = $('#linkUrl').value.trim();
+  if (!url) return;
+  $('#linkGo').disabled = true; $('#linkGo').textContent = 'Downloading…'; $('#linkMsg').textContent = '';
+  const r = await window.gb.fromUrl(url);
+  $('#linkGo').disabled = false; $('#linkGo').textContent = 'Add';
+  if (r.error) {
+    $('#linkMsg').className = 'link-msg err';
+    $('#linkMsg').textContent = r.error === 'page' ? LINK_TIPS[r.site] || LINK_TIPS['that site'] : r.error;
+    return;
+  }
+  closeModals();
+  addImported(r.items);
+}
+$('#linkBtn').addEventListener('click', openLink);
+$('#linkGo').addEventListener('click', addFromLink);
+$('#linkUrl').addEventListener('keydown', (e) => { if (e.key === 'Enter') addFromLink(); });
+
 $('#packImport').addEventListener('click', async () => {
   const r = await window.gb.importPack();
   if (r && r.error) return toast(r.error);
@@ -652,6 +734,13 @@ $('#updCheck').addEventListener('click', async () => {
   $('#masterVol').value = Math.round(S().masterVol * 100); setRangeFill($('#masterVol'));
   $('#masterVolVal').textContent = $('#masterVol').value + '%';
   if (S().pinned) { window.gb.win.top(true); $('#pinBtn').classList.add('on'); }
+  const fixed = lib.sounds.filter((x) => isBareTypingAccel(x.hotkey));
+  if (fixed.length) {
+    fixed.forEach((x) => { x.hotkey = ''; });
+    if (isBareTypingAccel(S().stopKey)) S().stopKey = '';
+    save();
+    setTimeout(() => toast(`Removed single-key hotkeys that were blocking typing (${fixed.map((x) => x.name).join(', ')}). Set them again with Ctrl/Alt/Shift.`), 800);
+  }
   renderAll();
   $('#verLbl').textContent = 'v' + await window.gb.version();
   await applyOutputs();

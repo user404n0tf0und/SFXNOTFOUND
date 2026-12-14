@@ -298,3 +298,8 @@ kbd:empty { display: none; }
 .logo-mark { width: 26px; height: 16px; fill: #f5f3eb; stroke: none; }
 .logo-mark .q { animation: qblink 2.4s steps(1) infinite; }
 @keyframes qblink { 0%, 80% { opacity: 1; } 90% { opacity: .25; } }
+
+.link-msg { font-size: 12.5px; line-height: 1.5; min-height: 0; }
+.link-msg.err { color: #ffb3c1; background: rgba(255,93,122,0.1); border: 1px solid rgba(255,93,122,0.3); border-radius: 10px; padding: 10px 12px; }
+.link-msg:empty { display: none; }
+.btn:disabled { opacity: .6; pointer-events: none; }

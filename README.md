@@ -21,7 +21,9 @@ Your own MP3s, global hotkeys, a glass UI, and updates that install themselves.
 
 ## Features
 
-- 🎵 **Your own sounds.** Drag MP3s onto the window. WAV, OGG, M4A and FLAC work too.
+- 🎵 **Your own sounds.** Drag MP3s onto the window. WAV, OGG, M4A, FLAC and Opus play as they are.
+- 🎬 **Video clips too.** Drop a Medal/ShadowPlay `.mp4`, `.mov` or `.mkv` and the audio gets pulled out and saved as MP3.
+- 🔗 **Add from link.** Paste a direct file link, like a Discord attachment, and it's on your board.
 - ⌨️ **Global hotkeys** that work while you're in-game. Bind any sound to something like `Ctrl + Num 1`, plus a stop-all key.
 - 🎙️ **Play into Discord.** A second audio output sends sounds into voice chat through a virtual cable while you hear them too.
 - ✂️ **Trim editor.** Drag handles on a waveform to cut out just the part you want, like the drop of a song or the actual bruh.
@@ -63,7 +65,7 @@ Your sounds live in `%APPDATA%\SFXNOTFOUND` and survive updates and reinstalls.
 | Drag a pad | Reorder |
 | Drop a `.sfxpack` on the window | Import a sound pack |
 
-> **Tip:** Use `Ctrl` / `Alt` / `Shift` combos, the numpad or F-keys for hotkeys. A bare letter like `B` gets blocked in every other app while SFXNOTFOUND is running.
+> **Tip:** Hotkeys need `Ctrl`, `Alt` or `Shift` (you can hold them or tap them first), or use F-keys. Single letters aren't allowed, because they'd block that key in every other app.
 
 ## Build it yourself
 
@@ -76,6 +78,10 @@ npm run dist     # build the installer into /dist
 ```
 
 Built with [Electron](https://www.electronjs.org/). Releases are built and published by GitHub Actions when a `v*` tag is pushed (see `release.bat` and [HOW-TO-UPDATE.md](HOW-TO-UPDATE.md)).
+
+## Credits
+
+MP3 encoding uses [LAME](https://lame.sourceforge.io/) via [lamejs](https://github.com/zhuker/lamejs) (LGPL-3.0, shipped unmodified as `renderer/vendor/lame.min.js`).
 
 ## License
 
