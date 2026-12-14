@@ -9,6 +9,7 @@ const ICONS = {
   edit: '<svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/></svg>',
   star: '<svg viewBox="0 0 24 24"><path d="M12 3l2.8 5.7 6.2.9-4.5 4.4 1 6.2L12 17.3 6.5 20.2l1-6.2L3 9.6l6.2-.9z"/></svg>',
   trash: '<svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg>',
+  cut: '<svg viewBox="0 0 24 24"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M20 4L8.1 15.9M14.5 14.5L20 20M8.1 8.1L12 12"/></svg>',
   loop: '<svg viewBox="0 0 24 24"><path d="M17 2l4 4-4 4"/><path d="M3 11V9a3 3 0 0 1 3-3h15M7 22l-4-4 4-4"/><path d="M21 13v2a3 3 0 0 1-3 3H3"/></svg>',
   stop: '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>',
   grid: '<svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>',
@@ -22,7 +23,7 @@ const playing = new Map(); // instanceId -> { sound, nodes: [{el, gain}], starte
 let instSeq = 0;
 
 const S = () => lib.settings;
-const defaults = { masterVol: 0.8, outMain: '', outSecond: 'none', secVol: 1, mode: 'overlap', stopKey: '', pinned: false, totalPlays: 0 };
+const defaults = { duck: true, duckLevel: 0.3, masterVol: 0.8, outMain: '', outSecond: 'none', secVol: 1, mode: 'overlap', stopKey: '', pinned: false, totalPlays: 0 };
 
 /* ---------------- utils ---------------- */
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -48,17 +49,27 @@ async function applyOutputs() {
   }
 }
 
+// Trim helpers: sound.start / sound.end are seconds (end 0 = play to the end)
+const trimStart = (s) => Math.max(0, s.start || 0);
+const trimEnd = (s, dur) => (s.end && s.end > trimStart(s) ? Math.min(s.end, dur || s.end) : (dur || s.duration || 0));
+const isTrimmed = (s) => (s.start || 0) > 0.01 || (s.end || 0) > 0;
+const clipLength = (s) => Math.max(0, trimEnd(s, s.duration) - trimStart(s));
+
 function makeNode(ctx, sound, vol) {
   const el = new Audio();
   el.crossOrigin = 'anonymous';
-  el.src = soundUrl(sound);
-  el.loop = !!sound.loop;
+  const st = trimStart(sound);
+  // #t= tells Chromium where to start; the loadedmetadata seek is a backup in case it's ignored
+  el.src = soundUrl(sound) + (st > 0 ? `#t=${st}` : '');
+  if (st > 0) el.addEventListener('loadedmetadata', () => { if (el.currentTime < st - 0.05) el.currentTime = st; }, { once: true });
+  // when trimmed we handle looping ourselves so it loops the clip, not the whole file
+  el.loop = !!sound.loop && !isTrimmed(sound);
   el.preload = 'auto';
   const src = ctx.createMediaElementSource(el);
   const gain = ctx.createGain();
   gain.gain.value = vol;
   src.connect(gain).connect(ctx.destination);
-  return { el, gain, ctx, baseVol: vol };
+  return { el, gain, ctx };
 }
 
 function stopInstance(id) {
@@ -66,6 +77,7 @@ function stopInstance(id) {
   if (!inst) return;
   inst.nodes.forEach((n) => { try { n.el.pause(); n.el.src = ''; n.gain.disconnect(); } catch {} });
   playing.delete(id);
+  applyDucking();
 }
 
 function stopAll() {
@@ -77,7 +89,7 @@ function stopSound(soundId) {
   for (const [id, inst] of playing) if (inst.sound.id === soundId) stopInstance(id);
 }
 
-function play(sound) {
+function play(sound, opts = {}) {
   if (!sound) return;
   if (ctxMain.state === 'suspended') ctxMain.resume();
   if (ctxSec && ctxSec.state === 'suspended') ctxSec.resume();
@@ -86,35 +98,62 @@ function play(sound) {
   if (mode === 'solo') stopAll();
   else if (mode === 'restart') stopSound(sound.id);
 
-  const vol = (sound.volume ?? 1) * S().masterVol;
-  const nodes = [makeNode(ctxMain, sound, vol)];
-  if (ctxSec) nodes.push(makeNode(ctxSec, sound, (sound.volume ?? 1) * S().secVol));
+  const nodes = [makeNode(ctxMain, sound, 0)];
+  if (ctxSec) nodes.push(makeNode(ctxSec, sound, 0));
 
   const id = ++instSeq;
-  playing.set(id, { sound, nodes, started: performance.now() });
+  playing.set(id, { sound, nodes, started: performance.now(), preview: !!opts.preview });
+  applyDucking(true);
   const main = nodes[0].el;
   main.addEventListener('ended', () => { stopInstance(id); refreshPlayingUI(); });
   main.addEventListener('error', () => { stopInstance(id); refreshPlayingUI(); toast(`Couldn't play "${sound.name}"`); });
   nodes.forEach((n) => n.el.play().catch(() => {}));
 
-  sound.plays = (sound.plays || 0) + 1;
-  S().totalPlays = (S().totalPlays || 0) + 1;
-  $('#statPlays').textContent = S().totalPlays;
-  save();
+  if (!opts.preview) {
+    sound.plays = (sound.plays || 0) + 1;
+    S().totalPlays = (S().totalPlays || 0) + 1;
+    $('#statPlays').textContent = S().totalPlays;
+    save();
+  }
 
   const pad = $(`.pad[data-id="${sound.id}"]`);
   if (pad) { pad.classList.remove('flash'); void pad.offsetWidth; pad.classList.add('flash'); }
   refreshPlayingUI();
+  return id;
 }
 
-function updateLiveVolumes() {
+/* Ducking: while a one-shot sound plays, looping sounds (music beds) drop to duckLevel */
+function targetGain(inst, outIndex, ducking) {
+  let v = (inst.sound.volume ?? 1) * (outIndex === 0 ? S().masterVol : S().secVol);
+  if (ducking && inst.sound.loop) v *= S().duckLevel;
+  return v;
+}
+function applyDucking(instant) {
+  const ducking = S().duck && [...playing.values()].some((p) => !p.sound.loop);
   for (const inst of playing.values()) {
     inst.nodes.forEach((n, i) => {
-      const v = (inst.sound.volume ?? 1) * (i === 0 ? S().masterVol : S().secVol);
-      n.gain.gain.setTargetAtTime(v, n.ctx.currentTime, 0.02);
+      const v = targetGain(inst, i, ducking);
+      const t = n.ctx.currentTime;
+      if (instant && n.gain.gain.value === 0) n.gain.gain.setValueAtTime(v, t);
+      else n.gain.gain.setTargetAtTime(v, t, ducking ? 0.06 : 0.25); // duck fast, recover smoothly
     });
   }
 }
+const updateLiveVolumes = () => applyDucking();
+
+// Enforce trim end points + clip looping. setInterval (not rAF) so it keeps working while minimized.
+setInterval(() => {
+  for (const [id, p] of playing) {
+    if (!isTrimmed(p.sound)) continue;
+    const el = p.nodes[0].el;
+    if (!el.duration) continue;
+    const end = trimEnd(p.sound, el.duration);
+    if (el.currentTime >= end - 0.005) {
+      if (p.sound.loop && !p.preview) p.nodes.forEach((n) => { n.el.currentTime = trimStart(p.sound); });
+      else { stopInstance(id); refreshPlayingUI(); }
+    }
+  }
+}, 10);
 
 /* ---------------- playback UI loop ---------------- */
 function refreshPlayingUI() {
@@ -136,7 +175,9 @@ function tick() {
   const latest = new Map();
   for (const [id, p] of playing) {
     const el = p.nodes[0].el;
-    const pct = el.duration ? (el.currentTime / el.duration) * 100 : 0;
+    const st = trimStart(p.sound), en = trimEnd(p.sound, el.duration);
+    const pct = en > st ? Math.min(100, Math.max(0, ((el.currentTime - st) / (en - st)) * 100)) : 0;
+    if (p.preview && trimEditor) trimEditor.setPlayhead(el.currentTime);
     latest.set(p.sound.id, pct);
     const bar = $(`.np-item[data-inst="${id}"] .np-bar i`);
     if (bar) bar.style.width = pct + '%';
@@ -202,7 +243,8 @@ function renderGrid() {
       <div class="pad-bottom">
         <div class="pad-name" title="${esc(s.name)}">${esc(s.name)}</div>
         <div class="pad-meta">
-          <span>${fmtTime(s.duration)}</span>
+          <span>${fmtTime(isTrimmed(s) ? clipLength(s) : s.duration)}</span>
+          ${isTrimmed(s) ? `<span class="cut" title="Trimmed">${ICONS.cut}</span>` : ''}
           ${s.loop ? `<span class="loop">${ICONS.loop}</span>` : ''}
           ${s.hotkey ? `<kbd>${esc(prettyKey(s.hotkey))}</kbd>` : ''}
         </div>
@@ -285,6 +327,13 @@ document.addEventListener('keydown', (e) => {
 }, true);
 
 /* ---------------- edit modal ---------------- */
+const trimEditor = new TrimEditor($('#trim'), async (url) => {
+  const res = await fetch(url);
+  return ctxMain.decodeAudioData(await res.arrayBuffer());
+});
+let previewInst = null;
+function stopPreview() { if (previewInst) { stopInstance(previewInst); previewInst = null; refreshPlayingUI(); } trimEditor.setPlayhead(-1); }
+$('#trimReset').addEventListener('click', () => trimEditor.reset());
 let editing = null; let edHotkey = ''; let edColor = ''; let delArmed = false;
 function openEdit(sound) {
   editing = sound; edHotkey = sound.hotkey || ''; edColor = sound.color; delArmed = false;
@@ -299,20 +348,24 @@ function openEdit(sound) {
   paintKeyBtn($('#edKey'), edHotkey);
   $('#edColors').innerHTML = PALETTE.map((c) => `<button class="swatch ${c === edColor ? 'sel' : ''}" data-c="${c}" style="background:${c};color:${c}"></button>`).join('');
   $('#editModal').classList.remove('hidden');
+  trimEditor.load(soundUrl(sound), sound.file, sound.start, sound.end, sound.color);
   setTimeout(() => $('#edName').select(), 30);
 }
-function closeModals() { endCapture(); $$('.modal').forEach((m) => m.classList.add('hidden')); editing = null; }
+function closeModals() { stopPreview(); endCapture(); $$('.modal').forEach((m) => m.classList.add('hidden')); editing = null; }
 
 $('#edColors').addEventListener('click', (e) => {
   const b = e.target.closest('.swatch'); if (!b) return;
   edColor = b.dataset.c; $$('.swatch').forEach((s) => s.classList.toggle('sel', s === b));
+  trimEditor.color = edColor; trimEditor.draw();
 });
 $('#edVol').addEventListener('input', (e) => { setRangeFill(e.target); $('#edVolVal').textContent = e.target.value + '%'; });
 $('#edKey').addEventListener('click', (e) => startCapture(e.currentTarget, (acc, btn) => { if (acc !== undefined) edHotkey = acc; paintKeyBtn(btn, edHotkey); }));
 $('#edKeyClear').addEventListener('click', () => { edHotkey = ''; paintKeyBtn($('#edKey'), ''); });
 $('#edPreview').addEventListener('click', () => {
   if (!editing) return;
-  play({ ...editing, volume: $('#edVol').value / 100, loop: false, id: editing.id });
+  stopPreview();
+  const t = trimEditor.values() || {};
+  previewInst = play({ ...editing, volume: $('#edVol').value / 100, loop: false, start: t.start ?? editing.start, end: t.end ?? editing.end }, { preview: true });
 });
 $('#edSave').addEventListener('click', () => {
   if (!editing) return;
@@ -324,6 +377,8 @@ $('#edSave').addEventListener('click', () => {
   s.loop = $('#edLoop').checked;
   s.fav = $('#edFav').checked;
   s.color = edColor;
+  const t = trimEditor.values();
+  if (t) { s.start = t.start; s.end = t.end; }
   if (edHotkey && edHotkey === S().stopKey) { toast('That key is your Stop-all key'); return; }
   if (edHotkey) lib.sounds.forEach((o) => { if (o !== s && o.hotkey === edHotkey) { o.hotkey = ''; toast(`Moved ${prettyKey(edHotkey)} from "${o.name}"`); } });
   s.hotkey = edHotkey;
@@ -353,6 +408,10 @@ async function openSettings() {
   $('#secVol').value = Math.round(S().secVol * 100); setRangeFill($('#secVol')); $('#secVolVal').textContent = $('#secVol').value + '%';
   $('#mode').value = S().mode;
   paintKeyBtn($('#stopKeyCap'), S().stopKey);
+  $('#duckOn').checked = !!S().duck;
+  $('#duckLevel').value = Math.round((1 - S().duckLevel) * 100); setRangeFill($('#duckLevel'));
+  $('#duckVal').textContent = S().duck ? `−${$('#duckLevel').value}%` : 'Off';
+  $('#duckLevel').disabled = !S().duck;
   $('#setModal').classList.remove('hidden');
 }
 $('#outMain').addEventListener('change', (e) => { S().outMain = e.target.value; save(); applyOutputs(); });
@@ -361,6 +420,15 @@ $('#outSecond').addEventListener('change', (e) => {
   S().outSecond = e.target.value; save(); applyOutputs();
 });
 $('#secVol').addEventListener('input', (e) => { setRangeFill(e.target); S().secVol = e.target.value / 100; $('#secVolVal').textContent = e.target.value + '%'; updateLiveVolumes(); save(); });
+$('#duckOn').addEventListener('change', (e) => {
+  S().duck = e.target.checked; $('#duckLevel').disabled = !S().duck;
+  $('#duckVal').textContent = S().duck ? `−${$('#duckLevel').value}%` : 'Off';
+  applyDucking(); save();
+});
+$('#duckLevel').addEventListener('input', (e) => {
+  setRangeFill(e.target); S().duckLevel = 1 - e.target.value / 100;
+  $('#duckVal').textContent = `−${e.target.value}%`; applyDucking(); save();
+});
 $('#mode').addEventListener('change', (e) => { S().mode = e.target.value; save(); });
 $('#stopKeyCap').addEventListener('click', (e) => startCapture(e.currentTarget, (acc, btn) => {
   if (acc !== undefined) {
@@ -386,17 +454,29 @@ async function addImported(items) {
   if (!items.length) { toast('No audio files found (.mp3, .wav, .ogg, .m4a…)'); return; }
   const cat = (filterCat !== '__all' && filterCat !== '__fav') ? filterCat : '';
   for (const it of items) {
-    const s = { id: it.id, file: it.file, name: it.name, emoji: '', color: PALETTE[lib.sounds.length % PALETTE.length], volume: 1, hotkey: '', category: cat, fav: filterCat === '__fav', loop: false, plays: 0, duration: 0, added: Date.now() };
+    const m = it.meta || {};
+    const s = {
+      id: it.id, file: it.file, name: m.name || it.name, emoji: m.emoji || '',
+      color: PALETTE.includes(m.color) ? m.color : PALETTE[lib.sounds.length % PALETTE.length],
+      volume: typeof m.volume === 'number' ? Math.min(1.5, Math.max(0, m.volume)) : 1,
+      hotkey: '', category: it.meta ? (m.category || '') : cat, fav: filterCat === '__fav', loop: !!m.loop,
+      start: +m.start || 0, end: +m.end || 0, plays: 0, duration: 0, added: Date.now()
+    };
     lib.sounds.push(s);
   }
   renderAll(); save();
-  toast(`Added ${items.length} sound${items.length > 1 ? 's' : ''}`);
+  const packs = items.filter((i) => i.meta).length;
+  toast(packs ? `Imported ${items.length} sound${items.length > 1 ? 's' : ''} from pack` : `Added ${items.length} sound${items.length > 1 ? 's' : ''}`);
   for (const it of items) {
     const s = lib.sounds.find((x) => x.id === it.id);
     if (s) s.duration = await probeDuration(s);
   }
   renderGrid(); save();
 }
+window.gb.onImported(({ items, failed }) => {
+  if (failed) toast("Some files weren't valid SFXNOTFOUND packs");
+  if (items.length) addImported(items);
+});
 async function pickAndAdd() { addImported(await window.gb.pickSounds()); }
 
 // External file drag & drop
@@ -483,6 +563,20 @@ $('#addBtn').addEventListener('click', pickAndAdd);
 $('#emptyAdd').addEventListener('click', pickAndAdd);
 $('#stopBtn').addEventListener('click', stopAll);
 $('#settingsBtn').addEventListener('click', openSettings);
+$('#packImport').addEventListener('click', async () => {
+  const r = await window.gb.importPack();
+  if (r && r.error) return toast(r.error);
+  if (r && r.items) addImported(r.items);
+});
+$('#packExport').addEventListener('click', async () => {
+  const list = visibleSounds();
+  if (!list.length) return toast('Nothing to export here');
+  const label = filterCat === '__all' ? 'SFXNOTFOUND pack' : filterCat === '__fav' ? 'Favorites' : filterCat;
+  const meta = list.map(({ file, name, emoji, color, volume, category, loop, start, end }) => ({ file, name, emoji, color, volume, category, loop, start, end }));
+  const r = await window.gb.exportPack(meta, label);
+  if (r && r.error) toast(r.error);
+  else if (r && r.count) toast(`Exported ${r.count} sound${r.count > 1 ? 's' : ''} to ${r.name}`);
+});
 $('#folderBtn').addEventListener('click', () => window.gb.openFolder());
 $('#masterVol').addEventListener('input', (e) => {
   setRangeFill(e.target); S().masterVol = e.target.value / 100;

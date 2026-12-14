@@ -1,9 +1,10 @@
-const { app, BrowserWindow, ipcMain, dialog, globalShortcut, protocol, net, shell, session } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, globalShortcut, protocol, shell, session } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
-const { pathToFileURL } = require('url');
+const { Readable } = require('stream');
 const { autoUpdater } = require('electron-updater');
+const AdmZip = require('adm-zip');
 
 // Custom protocol so the renderer can stream sounds from the user's data folder
 protocol.registerSchemesAsPrivileged([
@@ -46,11 +47,70 @@ function writeLibrary(lib) {
   fs.renameSync(tmp, libFile);
 }
 
+/* ---------------- sound packs (.sfxpack = zip with manifest.json + sounds/) ---------------- */
+const PACK_EXT = '.sfxpack';
+const MAX_SOUND_BYTES = 60 * 1024 * 1024;
+const MAX_PACK_BYTES = 800 * 1024 * 1024;
+
+function exportPack(sounds, outPath) {
+  const zip = new AdmZip();
+  const manifest = { format: 'sfxnotfound-pack', version: 1, created: new Date().toISOString(), sounds: [] };
+  sounds.forEach((s, i) => {
+    const src = path.join(soundsDir, path.basename(String(s.file || '')));
+    if (!fs.existsSync(src)) return;
+    const entry = `sounds/${i}${path.extname(src).toLowerCase()}`;
+    zip.addLocalFile(src, 'sounds', path.basename(entry));
+    manifest.sounds.push({
+      file: entry, name: String(s.name || 'Sound').slice(0, 120), emoji: String(s.emoji || '').slice(0, 8),
+      color: s.color, volume: s.volume, category: String(s.category || '').slice(0, 60),
+      loop: !!s.loop, start: +s.start || 0, end: +s.end || 0
+    });
+  });
+  zip.addFile('manifest.json', Buffer.from(JSON.stringify(manifest, null, 2)));
+  zip.writeZip(outPath);
+  return manifest.sounds.length;
+}
+
+function importPack(packPath) {
+  const zip = new AdmZip(packPath);
+  const mEntry = zip.getEntry('manifest.json');
+  if (!mEntry) throw new Error('Not a SFXNOTFOUND pack');
+  const manifest = JSON.parse(mEntry.getData().toString('utf8'));
+  if (manifest.format !== 'sfxnotfound-pack' || !Array.isArray(manifest.sounds)) throw new Error('Not a SFXNOTFOUND pack');
+  const items = [];
+  let total = 0;
+  for (const m of manifest.sounds.slice(0, 1000)) {
+    const name = String(m.file || '');
+    // only flat files inside sounds/, with an audio extension. Never trust paths from the zip.
+    if (!/^sounds\/[\w.-]+$/.test(name)) continue;
+    const ext = path.extname(name).toLowerCase();
+    if (!AUDIO_EXT.includes(ext)) continue;
+    const entry = zip.getEntry(name);
+    if (!entry || entry.isDirectory || entry.header.size > MAX_SOUND_BYTES) continue;
+    total += entry.header.size;
+    if (total > MAX_PACK_BYTES) break;
+    const data = entry.getData();
+    const id = crypto.randomUUID();
+    const file = id + ext;
+    fs.writeFileSync(path.join(soundsDir, file), data);
+    items.push({
+      id, file, name: String(m.name || 'Sound').slice(0, 120),
+      meta: {
+        name: String(m.name || 'Sound').slice(0, 120), emoji: String(m.emoji || '').slice(0, 8),
+        color: typeof m.color === 'string' ? m.color : '', volume: +m.volume,
+        category: String(m.category || '').slice(0, 60), loop: !!m.loop, start: +m.start || 0, end: +m.end || 0
+      }
+    });
+  }
+  return items;
+}
+
 function importFiles(paths) {
   const added = [];
   for (const p of paths) {
     try {
       const ext = path.extname(p).toLowerCase();
+      if (ext === PACK_EXT) { added.push(...importPack(p)); continue; }
       if (!AUDIO_EXT.includes(ext)) continue;
       if (!fs.statSync(p).isFile()) continue;
       const id = crypto.randomUUID();
@@ -63,6 +123,17 @@ function importFiles(paths) {
     }
   }
   return added;
+}
+
+const packArgs = (argv) => argv.filter((a) => typeof a === 'string' && a.toLowerCase().endsWith(PACK_EXT) && fs.existsSync(a));
+function openPacks(paths) {
+  if (!paths.length || !win) return;
+  const send = () => {
+    let items = [], failed = 0;
+    for (const p of paths) { try { items.push(...importPack(p)); } catch { failed++; } }
+    win.webContents.send('imported', { items, failed });
+  };
+  if (win.webContents.isLoading()) win.webContents.once('did-finish-load', send); else send();
 }
 
 function createWindow() {
@@ -96,13 +167,28 @@ app.whenReady().then(() => {
   if (!gotLock) return;
   ensureDirs();
 
+  // Serves sound files with Range support so the player can seek (needed for trimming)
+  const MIME = { '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.ogg': 'audio/ogg', '.m4a': 'audio/mp4', '.aac': 'audio/aac', '.flac': 'audio/flac', '.webm': 'audio/webm', '.opus': 'audio/ogg' };
   protocol.handle('gbsound', async (req) => {
     const name = decodeURIComponent(new URL(req.url).pathname.replace(/^\/+/, ''));
     const full = path.join(soundsDir, path.basename(name));
-    const res = await net.fetch(pathToFileURL(full).toString(), { headers: req.headers });
-    const headers = new Headers(res.headers);
-    headers.set('Access-Control-Allow-Origin', '*');
-    return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
+    let size;
+    try { size = fs.statSync(full).size; } catch { return new Response('Not found', { status: 404 }); }
+    const headers = {
+      'Content-Type': MIME[path.extname(full).toLowerCase()] || 'application/octet-stream',
+      'Accept-Ranges': 'bytes',
+      'Access-Control-Allow-Origin': '*'
+    };
+    const m = /bytes=(\d*)-(\d*)/.exec(req.headers.get('range') || '');
+    if (m && size > 0) {
+      let start = m[1] ? parseInt(m[1], 10) : size - parseInt(m[2], 10);
+      let end = m[1] && m[2] ? parseInt(m[2], 10) : size - 1;
+      start = Math.max(0, start); end = Math.min(size - 1, end);
+      if (start > end) return new Response(null, { status: 416, headers: { ...headers, 'Content-Range': `bytes */${size}` } });
+      const body = Readable.toWeb(fs.createReadStream(full, { start, end }));
+      return new Response(body, { status: 206, headers: { ...headers, 'Content-Length': String(end - start + 1), 'Content-Range': `bytes ${start}-${end}/${size}` } });
+    }
+    return new Response(Readable.toWeb(fs.createReadStream(full)), { status: 200, headers: { ...headers, 'Content-Length': String(size) } });
   });
 
   // Allow listing audio output devices with their names (for the output picker)
@@ -116,7 +202,7 @@ app.whenReady().then(() => {
       title: 'Add sounds',
       properties: ['openFile', 'multiSelections'],
       filters: [
-        { name: 'Audio', extensions: AUDIO_EXT.map((e) => e.slice(1)) },
+        { name: 'Audio or sound packs', extensions: [...AUDIO_EXT.map((e) => e.slice(1)), 'sfxpack'] },
         { name: 'All files', extensions: ['*'] }
       ]
     });
@@ -127,6 +213,26 @@ app.whenReady().then(() => {
   ipcMain.handle('sounds:delete', (_e, file) => {
     try { fs.unlinkSync(path.join(soundsDir, path.basename(file))); } catch {}
     return true;
+  });
+  ipcMain.handle('pack:export', async (_e, sounds, label) => {
+    const safe = String(label || 'SFXNOTFOUND pack').replace(/[^\w\- ]+/g, '').trim() || 'SFXNOTFOUND pack';
+    const r = await dialog.showSaveDialog(win, {
+      title: 'Export sound pack',
+      defaultPath: path.join(app.getPath('documents'), safe + PACK_EXT),
+      filters: [{ name: 'SFXNOTFOUND pack', extensions: ['sfxpack'] }]
+    });
+    if (r.canceled || !r.filePath) return null;
+    try { return { count: exportPack(sounds || [], r.filePath), name: path.basename(r.filePath) }; }
+    catch (e) { return { error: 'Export failed: ' + e.message }; }
+  });
+  ipcMain.handle('pack:import', async () => {
+    const r = await dialog.showOpenDialog(win, {
+      title: 'Import sound pack', properties: ['openFile', 'multiSelections'],
+      filters: [{ name: 'SFXNOTFOUND pack', extensions: ['sfxpack'] }]
+    });
+    if (r.canceled) return null;
+    try { return { items: r.filePaths.flatMap(importPack) }; }
+    catch (e) { return { error: e.message === 'Not a SFXNOTFOUND pack' ? "That file isn't a SFXNOTFOUND pack" : 'Import failed: ' + e.message }; }
   });
   ipcMain.handle('sounds:folder', () => shell.openPath(soundsDir));
 
@@ -158,6 +264,7 @@ app.whenReady().then(() => {
   });
 
   createWindow();
+  openPacks(packArgs(process.argv));
   setupUpdater();
 });
 
@@ -199,7 +306,8 @@ app.on('window-all-closed', () => app.quit());
 if (!gotLock) {
   app.quit();
 } else {
-  app.on('second-instance', () => {
+  app.on('second-instance', (_e, argv) => {
     if (win) { if (win.isMinimized()) win.restore(); win.focus(); }
+    openPacks(packArgs(argv));
   });
 }

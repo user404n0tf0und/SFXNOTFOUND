@@ -5,6 +5,8 @@ contextBridge.exposeInMainWorld('gb', {
   saveLibrary: (lib) => ipcRenderer.invoke('lib:save', lib),
   pickSounds: () => ipcRenderer.invoke('sounds:pick'),
   importFiles: (files) => ipcRenderer.invoke('sounds:import', files.map((f) => webUtils.getPathForFile(f))),
+  exportPack: (sounds, name) => ipcRenderer.invoke('pack:export', sounds, name),
+  importPack: () => ipcRenderer.invoke('pack:import'),
   deleteSound: (file) => ipcRenderer.invoke('sounds:delete', file),
   openFolder: () => ipcRenderer.invoke('sounds:folder'),
   setHotkeys: (map) => ipcRenderer.invoke('hotkeys:set', map),
@@ -13,6 +15,7 @@ contextBridge.exposeInMainWorld('gb', {
   checkUpdate: () => ipcRenderer.invoke('update:check'),
   installUpdate: () => ipcRenderer.send('update:install'),
   onUpdate: (cb) => ipcRenderer.on('update', (_e, u) => cb(u)),
+  onImported: (cb) => ipcRenderer.on('imported', (_e, r) => cb(r)),
   onWinState: (cb) => ipcRenderer.on('win-state', (_e, max) => cb(max)),
   win: {
     min: () => ipcRenderer.send('win:min'),

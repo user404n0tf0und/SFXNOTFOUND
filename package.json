@@ -1,7 +1,7 @@
 {
   "name": "sfxnotfound",
   "productName": "SFXNOTFOUND",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "SFXNOTFOUND - glassmorphism soundboard - add your own MP3s, hotkeys, dual output",
   "main": "main.js",
   "author": "page404notfound",
@@ -53,9 +53,18 @@
         "repo": "sfxnotfound",
         "releaseType": "release"
       }
+    ],
+    "fileAssociations": [
+      {
+        "ext": "sfxpack",
+        "name": "SFXNOTFOUND Sound Pack",
+        "description": "SFXNOTFOUND Sound Pack",
+        "icon": "build/icon.ico"
+      }
     ]
   },
   "dependencies": {
+    "adm-zip": "^0.5.18",
     "electron-updater": "^6.8.11"
   }
 }

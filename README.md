@@ -24,6 +24,9 @@ Your own MP3s, global hotkeys, a glass UI, and updates that install themselves.
 - 🎵 **Your own sounds.** Drag MP3s onto the window. WAV, OGG, M4A and FLAC work too.
 - ⌨️ **Global hotkeys** that work while you're in-game. Bind any sound to something like `Ctrl + Num 1`, plus a stop-all key.
 - 🎙️ **Play into Discord.** A second audio output sends sounds into voice chat through a virtual cable while you hear them too.
+- ✂️ **Trim editor.** Drag handles on a waveform to cut out just the part you want, like the drop of a song or the actual bruh.
+- 🦆 **Ducking.** Looping music on your board gets quieter while another sound plays, then fades back.
+- 📦 **Sound packs.** Export your board (or one category) as a `.sfxpack` and send it to friends. They double-click it and it's on their board, trims and all.
 - 🎨 **Customize every pad** with a name, emoji, color, volume (up to 150%), loop and category.
 - ⭐ **Favorites, categories and search** (`Ctrl + F`) so you can find the right sound fast.
 - 🔀 **Three play modes:** overlap sounds, restart the same sound, or solo (stop everything else first).
@@ -58,6 +61,7 @@ Your sounds live in `%APPDATA%\SFXNOTFOUND` and survive updates and reinstalls.
 | `Ctrl + F` | Search |
 | Right-click a pad | Play, edit, favorite or delete |
 | Drag a pad | Reorder |
+| Drop a `.sfxpack` on the window | Import a sound pack |
 
 > **Tip:** Use `Ctrl` / `Alt` / `Shift` combos, the numpad or F-keys for hotkeys. A bare letter like `B` gets blocked in every other app while SFXNOTFOUND is running.
 
