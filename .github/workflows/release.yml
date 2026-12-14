@@ -21,19 +21,27 @@ jobs:
 
       - run: npm ci
 
-      - name: Create version tag if it doesn't exist yet
+      # Create the release up front (as a draft) so parallel uploads can't make duplicate releases
+      - name: Prepare draft release
         shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="v$(node -p "require('./package.json').version")"
-          if git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null; then
-            echo "Tag $TAG already exists"
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists"
           else
-            git tag "$TAG"
-            git push origin "$TAG"
-            echo "Created tag $TAG"
+            gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "SFXNOTFOUND $TAG" --notes "SFXNOTFOUND $TAG"
           fi
 
       - name: Build installer and publish to GitHub Releases
         run: npm run release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release edit "$TAG" --draft=false --latest
