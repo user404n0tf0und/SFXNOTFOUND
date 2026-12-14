@@ -21,6 +21,18 @@ jobs:
 
       - run: npm ci
 
+      - name: Create version tag if it doesn't exist yet
+        shell: bash
+        run: |
+          TAG="v$(node -p "require('./package.json').version")"
+          if git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null; then
+            echo "Tag $TAG already exists"
+          else
+            git tag "$TAG"
+            git push origin "$TAG"
+            echo "Created tag $TAG"
+          fi
+
       - name: Build installer and publish to GitHub Releases
         run: npm run release
         env:
