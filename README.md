@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="build/icon.png" width="96" alt="SFXNOTFOUND icon" />
+<img src="build/icon.png" width="112" alt="SFXNOTFOUND icon" />
 
 # SFXNOTFOUND
 

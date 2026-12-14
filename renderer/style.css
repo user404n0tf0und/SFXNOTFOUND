@@ -293,3 +293,8 @@ kbd:empty { display: none; }
 .pack-row { display: flex; gap: 8px; }
 .pack-row .ghost-btn { flex: 1; padding: 9px 6px; }
 .pad-meta .cut svg { width: 12px; height: 12px; }
+
+/* pixel logo in the title bar */
+.logo-mark { width: 26px; height: 16px; fill: #f5f3eb; stroke: none; }
+.logo-mark .q { animation: qblink 2.4s steps(1) infinite; }
+@keyframes qblink { 0%, 80% { opacity: 1; } 90% { opacity: .25; } }
