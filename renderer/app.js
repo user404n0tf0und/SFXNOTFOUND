@@ -1,0 +1,569 @@
+/* SFXNOTFOUND renderer */
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+
+const PALETTE = ['#8b7bff', '#4fd6ff', '#ff5d9e', '#f5c56b', '#3ee6a5', '#ff8a4c', '#c86bff', '#6b8bff', '#ff5d5d', '#a3e635'];
+const ICONS = {
+  note: '<svg viewBox="0 0 24 24"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>',
+  play: '<svg viewBox="0 0 24 24"><path d="M7 5l12 7-12 7z"/></svg>',
+  edit: '<svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/></svg>',
+  star: '<svg viewBox="0 0 24 24"><path d="M12 3l2.8 5.7 6.2.9-4.5 4.4 1 6.2L12 17.3 6.5 20.2l1-6.2L3 9.6l6.2-.9z"/></svg>',
+  trash: '<svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg>',
+  loop: '<svg viewBox="0 0 24 24"><path d="M17 2l4 4-4 4"/><path d="M3 11V9a3 3 0 0 1 3-3h15M7 22l-4-4 4-4"/><path d="M21 13v2a3 3 0 0 1-3 3H3"/></svg>',
+  stop: '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>',
+  grid: '<svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>',
+  plus: '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>'
+};
+
+let lib = { sounds: [], settings: {} };
+let filterCat = '__all';
+let query = '';
+const playing = new Map(); // instanceId -> { sound, nodes: [{el, gain}], started }
+let instSeq = 0;
+
+const S = () => lib.settings;
+const defaults = { masterVol: 0.8, outMain: '', outSecond: 'none', secVol: 1, mode: 'overlap', stopKey: '', pinned: false, totalPlays: 0 };
+
+/* ---------------- utils ---------------- */
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const fmtTime = (t) => { if (!isFinite(t) || t <= 0) return '–'; const m = Math.floor(t / 60); const s = Math.floor(t % 60); return `${m}:${String(s).padStart(2, '0')}`; };
+const prettyKey = (acc) => (acc || '').replace(/num(\d)/g, 'Num $1').replace(/numadd/, 'Num +').replace(/numsub/, 'Num −').replace(/nummult/, 'Num *').replace(/numdiv/, 'Num /').replace(/numdec/, 'Num .').replace(/\+/g, ' + ').replace(/ \+  \+ /, ' + +');
+const soundUrl = (s) => 'gbsound://lib/' + encodeURIComponent(s.file);
+let saveT;
+function save() { clearTimeout(saveT); saveT = setTimeout(() => window.gb.saveLibrary(lib), 250); }
+function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(t._t); t._t = setTimeout(() => t.classList.remove('show'), 2400); }
+function setRangeFill(el) { const p = ((el.value - el.min) / (el.max - el.min)) * 100; el.style.setProperty('--p', p + '%'); }
+
+/* ---------------- audio engine ---------------- */
+const ctxMain = new AudioContext({ latencyHint: 'interactive' });
+let ctxSec = null;
+
+async function applyOutputs() {
+  try { await ctxMain.setSinkId(S().outMain || ''); } catch (e) { console.warn(e); toast('Main output unavailable, using default'); }
+  if (S().outSecond && S().outSecond !== 'none') {
+    if (!ctxSec) ctxSec = new AudioContext({ latencyHint: 'interactive' });
+    try { await ctxSec.setSinkId(S().outSecond); } catch (e) { console.warn(e); toast('Second output unavailable'); }
+  } else if (ctxSec) {
+    ctxSec.close(); ctxSec = null;
+  }
+}
+
+function makeNode(ctx, sound, vol) {
+  const el = new Audio();
+  el.crossOrigin = 'anonymous';
+  el.src = soundUrl(sound);
+  el.loop = !!sound.loop;
+  el.preload = 'auto';
+  const src = ctx.createMediaElementSource(el);
+  const gain = ctx.createGain();
+  gain.gain.value = vol;
+  src.connect(gain).connect(ctx.destination);
+  return { el, gain, ctx, baseVol: vol };
+}
+
+function stopInstance(id) {
+  const inst = playing.get(id);
+  if (!inst) return;
+  inst.nodes.forEach((n) => { try { n.el.pause(); n.el.src = ''; n.gain.disconnect(); } catch {} });
+  playing.delete(id);
+}
+
+function stopAll() {
+  [...playing.keys()].forEach(stopInstance);
+  refreshPlayingUI();
+}
+
+function stopSound(soundId) {
+  for (const [id, inst] of playing) if (inst.sound.id === soundId) stopInstance(id);
+}
+
+function play(sound) {
+  if (!sound) return;
+  if (ctxMain.state === 'suspended') ctxMain.resume();
+  if (ctxSec && ctxSec.state === 'suspended') ctxSec.resume();
+
+  const mode = S().mode;
+  if (mode === 'solo') stopAll();
+  else if (mode === 'restart') stopSound(sound.id);
+
+  const vol = (sound.volume ?? 1) * S().masterVol;
+  const nodes = [makeNode(ctxMain, sound, vol)];
+  if (ctxSec) nodes.push(makeNode(ctxSec, sound, (sound.volume ?? 1) * S().secVol));
+
+  const id = ++instSeq;
+  playing.set(id, { sound, nodes, started: performance.now() });
+  const main = nodes[0].el;
+  main.addEventListener('ended', () => { stopInstance(id); refreshPlayingUI(); });
+  main.addEventListener('error', () => { stopInstance(id); refreshPlayingUI(); toast(`Couldn't play "${sound.name}"`); });
+  nodes.forEach((n) => n.el.play().catch(() => {}));
+
+  sound.plays = (sound.plays || 0) + 1;
+  S().totalPlays = (S().totalPlays || 0) + 1;
+  $('#statPlays').textContent = S().totalPlays;
+  save();
+
+  const pad = $(`.pad[data-id="${sound.id}"]`);
+  if (pad) { pad.classList.remove('flash'); void pad.offsetWidth; pad.classList.add('flash'); }
+  refreshPlayingUI();
+}
+
+function updateLiveVolumes() {
+  for (const inst of playing.values()) {
+    inst.nodes.forEach((n, i) => {
+      const v = (inst.sound.volume ?? 1) * (i === 0 ? S().masterVol : S().secVol);
+      n.gain.gain.setTargetAtTime(v, n.ctx.currentTime, 0.02);
+    });
+  }
+}
+
+/* ---------------- playback UI loop ---------------- */
+function refreshPlayingUI() {
+  const active = new Set([...playing.values()].map((p) => p.sound.id));
+  $$('.pad[data-id]').forEach((p) => p.classList.toggle('playing', active.has(p.dataset.id)));
+  const np = $('#nowPlaying');
+  if (!playing.size) { np.innerHTML = '<div class="np-empty">Silence. For now.</div>'; return; }
+  np.innerHTML = [...playing.entries()].reverse().map(([id, p]) => `
+    <div class="np-item" style="--c:${p.sound.color}" data-inst="${id}">
+      <div style="flex:1;min-width:0">
+        <div class="np-name">${esc(p.sound.emoji ? p.sound.emoji + ' ' : '')}${esc(p.sound.name)}</div>
+        <div class="np-bar"><i></i></div>
+      </div>
+      <button data-stop="${id}" title="Stop">${ICONS.stop}</button>
+    </div>`).join('');
+}
+
+function tick() {
+  const latest = new Map();
+  for (const [id, p] of playing) {
+    const el = p.nodes[0].el;
+    const pct = el.duration ? (el.currentTime / el.duration) * 100 : 0;
+    latest.set(p.sound.id, pct);
+    const bar = $(`.np-item[data-inst="${id}"] .np-bar i`);
+    if (bar) bar.style.width = pct + '%';
+  }
+  $$('.pad[data-id]').forEach((pad) => {
+    const bar = pad.querySelector('.progress');
+    if (bar) bar.style.width = (latest.get(pad.dataset.id) ?? 0) + '%';
+  });
+  requestAnimationFrame(tick);
+}
+
+/* ---------------- rendering ---------------- */
+function categories() {
+  const map = new Map();
+  lib.sounds.forEach((s) => { const c = (s.category || '').trim(); if (c) map.set(c, (map.get(c) || 0) + 1); });
+  return [...map.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+}
+
+function renderCats() {
+  const cats = categories();
+  const favs = lib.sounds.filter((s) => s.fav).length;
+  const items = [
+    { key: '__all', label: 'All sounds', count: lib.sounds.length, icon: ICONS.grid },
+    { key: '__fav', label: 'Favorites', count: favs, icon: ICONS.star },
+    ...cats.map(([c, n]) => ({ key: c, label: c, count: n }))
+  ];
+  if (!items.some((i) => i.key === filterCat)) filterCat = '__all';
+  $('#cats').innerHTML = items.map((i) => `
+    <button class="cat ${i.key === filterCat ? 'active' : ''}" data-cat="${esc(i.key)}">
+      ${i.icon || '<span class="dot"></span>'}<span>${esc(i.label)}</span><span class="count">${i.count}</span>
+    </button>`).join('');
+  $('#catList').innerHTML = cats.map(([c]) => `<option value="${esc(c)}">`).join('');
+  $('#statCount').textContent = lib.sounds.length;
+  $('#statPlays').textContent = S().totalPlays || 0;
+}
+
+function visibleSounds() {
+  const q = query.toLowerCase();
+  return lib.sounds.filter((s) => {
+    if (filterCat === '__fav' && !s.fav) return false;
+    if (filterCat !== '__all' && filterCat !== '__fav' && (s.category || '') !== filterCat) return false;
+    if (q && !(`${s.name} ${s.category || ''} ${s.hotkey || ''}`.toLowerCase().includes(q))) return false;
+    return true;
+  });
+}
+
+function renderGrid() {
+  const list = visibleSounds();
+  const grid = $('#grid');
+  $('#empty').classList.toggle('hidden', lib.sounds.length > 0);
+  if (!lib.sounds.length) { grid.innerHTML = ''; return; }
+  const active = new Set([...playing.values()].map((p) => p.sound.id));
+  grid.innerHTML = list.map((s, i) => `
+    <div class="pad ${active.has(s.id) ? 'playing' : ''}" data-id="${s.id}" draggable="true" style="--c:${s.color};animation-delay:${Math.min(i * 18, 300)}ms">
+      <div class="pad-top">
+        <div class="pad-emoji">${s.emoji ? esc(s.emoji) : ICONS.note}</div>
+        ${s.fav ? `<div class="pad-fav">${ICONS.star}</div>` : ''}
+        <div class="pad-actions">
+          <button data-act="fav" title="Favorite">${ICONS.star}</button>
+          <button data-act="edit" title="Edit">${ICONS.edit}</button>
+        </div>
+      </div>
+      <div class="pad-bottom">
+        <div class="pad-name" title="${esc(s.name)}">${esc(s.name)}</div>
+        <div class="pad-meta">
+          <span>${fmtTime(s.duration)}</span>
+          ${s.loop ? `<span class="loop">${ICONS.loop}</span>` : ''}
+          ${s.hotkey ? `<kbd>${esc(prettyKey(s.hotkey))}</kbd>` : ''}
+        </div>
+      </div>
+      <div class="progress"></div>
+    </div>`).join('') + `
+    <div class="pad add-tile" id="addTile">${ICONS.plus}<span>Add sounds</span></div>`;
+  if (!list.length) grid.insertAdjacentHTML('afterbegin', `<div style="grid-column:1/-1;color:var(--faint);padding:8px 4px">Nothing matches “${esc(query)}”.</div>`);
+}
+
+function renderAll() { renderCats(); renderGrid(); $('#stopKey').textContent = S().stopKey ? prettyKey(S().stopKey) : ''; }
+
+/* ---------------- hotkeys ---------------- */
+async function syncHotkeys() {
+  const map = {};
+  lib.sounds.forEach((s) => { if (s.hotkey) map[s.hotkey] = s.id; });
+  if (S().stopKey) map[S().stopKey] = '__stop';
+  const failed = await window.gb.setHotkeys(map);
+  if (failed.length) toast(`Hotkey taken by another app: ${failed.map(prettyKey).join(', ')}`);
+}
+
+window.gb.onHotkey((id) => {
+  if (id === '__stop') return stopAll();
+  play(lib.sounds.find((s) => s.id === id));
+});
+
+const CODE_MAP = {
+  Space: 'Space', Tab: 'Tab', Enter: 'Enter', Backspace: 'Backspace', Delete: 'Delete', Insert: 'Insert', Home: 'Home', End: 'End',
+  PageUp: 'PageUp', PageDown: 'PageDown', ArrowUp: 'Up', ArrowDown: 'Down', ArrowLeft: 'Left', ArrowRight: 'Right',
+  Minus: '-', Equal: '=', BracketLeft: '[', BracketRight: ']', Backslash: '\\', Semicolon: ';', Quote: "'", Comma: ',', Period: '.', Slash: '/', Backquote: '`',
+  NumpadAdd: 'numadd', NumpadSubtract: 'numsub', NumpadMultiply: 'nummult', NumpadDivide: 'numdiv', NumpadDecimal: 'numdec', NumpadEnter: 'Enter',
+  Pause: 'Pause', ScrollLock: 'Scrolllock', PrintScreen: 'PrintScreen'
+};
+function eventToAccel(e) {
+  let key = null;
+  const c = e.code;
+  if (/^Key[A-Z]$/.test(c)) key = c.slice(3);
+  else if (/^Digit\d$/.test(c)) key = c.slice(5);
+  else if (/^Numpad\d$/.test(c)) key = 'num' + c.slice(6);
+  else if (/^F\d{1,2}$/.test(c)) key = c;
+  else if (CODE_MAP[c]) key = CODE_MAP[c];
+  if (!key) return null;
+  const mods = [];
+  if (e.ctrlKey) mods.push('Ctrl');
+  if (e.altKey) mods.push('Alt');
+  if (e.shiftKey) mods.push('Shift');
+  if (e.metaKey) mods.push('Super');
+  return [...mods, key].join('+');
+}
+
+let capturing = null; // { btn, onSet }
+function startCapture(btn, onSet) {
+  if (capturing) endCapture();
+  capturing = { btn, onSet };
+  btn.classList.add('rec');
+  btn.textContent = 'Press a key combo… (Esc to cancel)';
+  window.gb.setHotkeys({}); // release global keys so we can record them
+}
+function endCapture() {
+  if (!capturing) return;
+  capturing.btn.classList.remove('rec');
+  capturing = null;
+  syncHotkeys();
+}
+function paintKeyBtn(btn, acc) {
+  btn.classList.toggle('has', !!acc);
+  btn.textContent = acc ? prettyKey(acc) : 'Click, then press keys';
+}
+document.addEventListener('keydown', (e) => {
+  if (!capturing) return;
+  e.preventDefault(); e.stopPropagation();
+  if (e.code === 'Escape') { const { btn, onSet } = capturing; endCapture(); onSet(undefined, btn); return; }
+  const acc = eventToAccel(e);
+  if (!acc) return; // modifier only, keep waiting
+  const { btn, onSet } = capturing;
+  endCapture();
+  onSet(acc, btn);
+  const bare = !/Ctrl|Alt|Shift|Super/.test(acc) && !/^F\d|^num/.test(acc);
+  if (bare) toast('Heads up: a bare key blocks that key in every app. Add Ctrl/Alt/Shift or use Numpad/F-keys.');
+}, true);
+
+/* ---------------- edit modal ---------------- */
+let editing = null; let edHotkey = ''; let edColor = ''; let delArmed = false;
+function openEdit(sound) {
+  editing = sound; edHotkey = sound.hotkey || ''; edColor = sound.color; delArmed = false;
+  $('#edName').value = sound.name;
+  $('#edEmoji').value = sound.emoji || '';
+  $('#edCat').value = sound.category || '';
+  $('#edVol').value = Math.round((sound.volume ?? 1) * 100); setRangeFill($('#edVol'));
+  $('#edVolVal').textContent = $('#edVol').value + '%';
+  $('#edLoop').checked = !!sound.loop;
+  $('#edFav').checked = !!sound.fav;
+  $('#edDelete').lastChild.textContent = 'Delete';
+  paintKeyBtn($('#edKey'), edHotkey);
+  $('#edColors').innerHTML = PALETTE.map((c) => `<button class="swatch ${c === edColor ? 'sel' : ''}" data-c="${c}" style="background:${c};color:${c}"></button>`).join('');
+  $('#editModal').classList.remove('hidden');
+  setTimeout(() => $('#edName').select(), 30);
+}
+function closeModals() { endCapture(); $$('.modal').forEach((m) => m.classList.add('hidden')); editing = null; }
+
+$('#edColors').addEventListener('click', (e) => {
+  const b = e.target.closest('.swatch'); if (!b) return;
+  edColor = b.dataset.c; $$('.swatch').forEach((s) => s.classList.toggle('sel', s === b));
+});
+$('#edVol').addEventListener('input', (e) => { setRangeFill(e.target); $('#edVolVal').textContent = e.target.value + '%'; });
+$('#edKey').addEventListener('click', (e) => startCapture(e.currentTarget, (acc, btn) => { if (acc !== undefined) edHotkey = acc; paintKeyBtn(btn, edHotkey); }));
+$('#edKeyClear').addEventListener('click', () => { edHotkey = ''; paintKeyBtn($('#edKey'), ''); });
+$('#edPreview').addEventListener('click', () => {
+  if (!editing) return;
+  play({ ...editing, volume: $('#edVol').value / 100, loop: false, id: editing.id });
+});
+$('#edSave').addEventListener('click', () => {
+  if (!editing) return;
+  const s = editing;
+  s.name = $('#edName').value.trim() || s.name;
+  s.emoji = [...$('#edEmoji').value.trim()].slice(0, 2).join('');
+  s.category = $('#edCat').value.trim();
+  s.volume = $('#edVol').value / 100;
+  s.loop = $('#edLoop').checked;
+  s.fav = $('#edFav').checked;
+  s.color = edColor;
+  if (edHotkey && edHotkey === S().stopKey) { toast('That key is your Stop-all key'); return; }
+  if (edHotkey) lib.sounds.forEach((o) => { if (o !== s && o.hotkey === edHotkey) { o.hotkey = ''; toast(`Moved ${prettyKey(edHotkey)} from "${o.name}"`); } });
+  s.hotkey = edHotkey;
+  save(); syncHotkeys(); closeModals(); renderAll();
+});
+$('#edDelete').addEventListener('click', () => {
+  if (!editing) return;
+  if (!delArmed) { delArmed = true; $('#edDelete').lastChild.textContent = 'Click again to delete'; return; }
+  deleteSound(editing); closeModals();
+});
+
+function deleteSound(s) {
+  stopSound(s.id);
+  lib.sounds = lib.sounds.filter((x) => x !== s);
+  window.gb.deleteSound(s.file);
+  save(); syncHotkeys(); renderAll(); refreshPlayingUI();
+  toast(`Deleted "${s.name}"`);
+}
+
+/* ---------------- settings modal ---------------- */
+async function openSettings() {
+  let devices = [];
+  try { devices = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audiooutput'); } catch {}
+  const opts = (sel) => devices.filter((d) => d.deviceId !== 'communications').map((d) => `<option value="${esc(d.deviceId === 'default' ? '' : d.deviceId)}" ${((d.deviceId === 'default' ? '' : d.deviceId) === sel) ? 'selected' : ''}>${esc(d.label || 'Output ' + d.deviceId.slice(0, 6))}</option>`).join('');
+  $('#outMain').innerHTML = (devices.some((d) => d.deviceId === 'default') ? '' : '<option value="">System default</option>') + opts(S().outMain);
+  $('#outSecond').innerHTML = `<option value="none" ${S().outSecond === 'none' ? 'selected' : ''}>Off</option>` + opts(S().outSecond);
+  $('#secVol').value = Math.round(S().secVol * 100); setRangeFill($('#secVol')); $('#secVolVal').textContent = $('#secVol').value + '%';
+  $('#mode').value = S().mode;
+  paintKeyBtn($('#stopKeyCap'), S().stopKey);
+  $('#setModal').classList.remove('hidden');
+}
+$('#outMain').addEventListener('change', (e) => { S().outMain = e.target.value; save(); applyOutputs(); });
+$('#outSecond').addEventListener('change', (e) => {
+  if (e.target.value !== 'none' && e.target.value === S().outMain) toast('Second output is the same as main, you will hear it twice');
+  S().outSecond = e.target.value; save(); applyOutputs();
+});
+$('#secVol').addEventListener('input', (e) => { setRangeFill(e.target); S().secVol = e.target.value / 100; $('#secVolVal').textContent = e.target.value + '%'; updateLiveVolumes(); save(); });
+$('#mode').addEventListener('change', (e) => { S().mode = e.target.value; save(); });
+$('#stopKeyCap').addEventListener('click', (e) => startCapture(e.currentTarget, (acc, btn) => {
+  if (acc !== undefined) {
+    const clash = lib.sounds.find((s) => s.hotkey === acc);
+    if (clash) { toast(`Already used by "${clash.name}"`); paintKeyBtn(btn, S().stopKey); return; }
+    S().stopKey = acc; save(); renderAll();
+  }
+  paintKeyBtn(btn, S().stopKey);
+}));
+$('#stopKeyClear').addEventListener('click', () => { S().stopKey = ''; save(); syncHotkeys(); renderAll(); paintKeyBtn($('#stopKeyCap'), ''); });
+navigator.mediaDevices?.addEventListener?.('devicechange', () => { if (!$('#setModal').classList.contains('hidden')) openSettings(); });
+
+/* ---------------- adding sounds ---------------- */
+function probeDuration(sound) {
+  return new Promise((res) => {
+    const a = new Audio(); a.preload = 'metadata';
+    a.onloadedmetadata = () => res(a.duration); a.onerror = () => res(0);
+    a.src = soundUrl(sound);
+    setTimeout(() => res(0), 5000);
+  });
+}
+async function addImported(items) {
+  if (!items.length) { toast('No audio files found (.mp3, .wav, .ogg, .m4a…)'); return; }
+  const cat = (filterCat !== '__all' && filterCat !== '__fav') ? filterCat : '';
+  for (const it of items) {
+    const s = { id: it.id, file: it.file, name: it.name, emoji: '', color: PALETTE[lib.sounds.length % PALETTE.length], volume: 1, hotkey: '', category: cat, fav: filterCat === '__fav', loop: false, plays: 0, duration: 0, added: Date.now() };
+    lib.sounds.push(s);
+  }
+  renderAll(); save();
+  toast(`Added ${items.length} sound${items.length > 1 ? 's' : ''}`);
+  for (const it of items) {
+    const s = lib.sounds.find((x) => x.id === it.id);
+    if (s) s.duration = await probeDuration(s);
+  }
+  renderGrid(); save();
+}
+async function pickAndAdd() { addImported(await window.gb.pickSounds()); }
+
+// External file drag & drop
+let dragDepth = 0;
+const isFileDrag = (e) => e.dataTransfer && [...e.dataTransfer.types].includes('Files');
+window.addEventListener('dragenter', (e) => { if (!isFileDrag(e)) return; e.preventDefault(); dragDepth++; $('#drop').classList.remove('hidden'); });
+window.addEventListener('dragleave', (e) => { if (!isFileDrag(e)) return; dragDepth--; if (dragDepth <= 0) { dragDepth = 0; $('#drop').classList.add('hidden'); } });
+window.addEventListener('dragover', (e) => { if (isFileDrag(e)) e.preventDefault(); });
+window.addEventListener('drop', async (e) => {
+  if (!isFileDrag(e)) return;
+  e.preventDefault(); dragDepth = 0; $('#drop').classList.add('hidden');
+  const files = [...e.dataTransfer.files];
+  if (files.length) addImported(await window.gb.importFiles(files));
+});
+
+// Reorder pads by dragging
+let dragId = null;
+$('#grid').addEventListener('dragstart', (e) => {
+  const pad = e.target.closest('.pad[data-id]'); if (!pad) return;
+  dragId = pad.dataset.id; pad.classList.add('dragging');
+  e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', dragId);
+});
+$('#grid').addEventListener('dragend', () => { dragId = null; $$('.pad').forEach((p) => p.classList.remove('dragging', 'drop-target')); });
+$('#grid').addEventListener('dragover', (e) => {
+  if (!dragId) return; e.preventDefault();
+  const pad = e.target.closest('.pad[data-id]');
+  $$('.pad').forEach((p) => p.classList.toggle('drop-target', p === pad && pad.dataset.id !== dragId));
+});
+$('#grid').addEventListener('drop', (e) => {
+  if (!dragId) return; e.preventDefault();
+  const pad = e.target.closest('.pad[data-id]');
+  if (pad && pad.dataset.id !== dragId) {
+    const from = lib.sounds.findIndex((s) => s.id === dragId);
+    const [moved] = lib.sounds.splice(from, 1);
+    const to = lib.sounds.findIndex((s) => s.id === pad.dataset.id);
+    lib.sounds.splice(from <= to ? to + 1 : to, 0, moved);
+    save(); renderGrid();
+  }
+});
+
+/* ---------------- interactions ---------------- */
+$('#grid').addEventListener('click', (e) => {
+  if (e.target.closest('#addTile')) return pickAndAdd();
+  const pad = e.target.closest('.pad[data-id]'); if (!pad) return;
+  const s = lib.sounds.find((x) => x.id === pad.dataset.id); if (!s) return;
+  const act = e.target.closest('[data-act]')?.dataset.act;
+  if (act === 'edit') return openEdit(s);
+  if (act === 'fav') { s.fav = !s.fav; save(); return renderAll(); }
+  // clicking a looping sound that's playing stops it
+  if (s.loop && [...playing.values()].some((p) => p.sound.id === s.id)) { stopSound(s.id); return refreshPlayingUI(); }
+  play(s);
+});
+
+// Context menu
+$('#grid').addEventListener('contextmenu', (e) => {
+  const pad = e.target.closest('.pad[data-id]'); if (!pad) return;
+  e.preventDefault();
+  const s = lib.sounds.find((x) => x.id === pad.dataset.id);
+  const m = $('#ctx');
+  m.innerHTML = `
+    <button data-m="play">${ICONS.play}Play</button>
+    <button data-m="edit">${ICONS.edit}Edit…</button>
+    <button data-m="fav">${ICONS.star}${s.fav ? 'Unfavorite' : 'Favorite'}</button>
+    <hr><button data-m="del" class="red">${ICONS.trash}Delete</button>`;
+  m.classList.remove('hidden');
+  const r = m.getBoundingClientRect();
+  m.style.left = Math.min(e.clientX, innerWidth - r.width - 8) + 'px';
+  m.style.top = Math.min(e.clientY, innerHeight - r.height - 8) + 'px';
+  m.onclick = (ev) => {
+    const a = ev.target.closest('[data-m]')?.dataset.m; if (!a) return;
+    m.classList.add('hidden');
+    if (a === 'play') play(s);
+    if (a === 'edit') openEdit(s);
+    if (a === 'fav') { s.fav = !s.fav; save(); renderAll(); }
+    if (a === 'del') deleteSound(s);
+  };
+});
+document.addEventListener('click', (e) => { if (!e.target.closest('#ctx')) $('#ctx').classList.add('hidden'); });
+
+$('#cats').addEventListener('click', (e) => { const b = e.target.closest('[data-cat]'); if (!b) return; filterCat = b.dataset.cat; renderAll(); });
+$('#nowPlaying').addEventListener('click', (e) => { const b = e.target.closest('[data-stop]'); if (!b) return; stopInstance(+b.dataset.stop); refreshPlayingUI(); });
+$('#search').addEventListener('input', (e) => { query = e.target.value; renderGrid(); });
+$('#addBtn').addEventListener('click', pickAndAdd);
+$('#emptyAdd').addEventListener('click', pickAndAdd);
+$('#stopBtn').addEventListener('click', stopAll);
+$('#settingsBtn').addEventListener('click', openSettings);
+$('#folderBtn').addEventListener('click', () => window.gb.openFolder());
+$('#masterVol').addEventListener('input', (e) => {
+  setRangeFill(e.target); S().masterVol = e.target.value / 100;
+  $('#masterVolVal').textContent = e.target.value + '%'; updateLiveVolumes(); save();
+});
+$$('[data-close]').forEach((b) => b.addEventListener('click', closeModals));
+$$('.modal').forEach((m) => m.addEventListener('mousedown', (e) => { if (e.target === m) closeModals(); }));
+
+document.addEventListener('keydown', (e) => {
+  if (capturing) return;
+  if (e.ctrlKey && e.code === 'KeyF') { e.preventDefault(); $('#search').focus(); $('#search').select(); }
+  if (e.code === 'Escape') {
+    if (!$('#ctx').classList.contains('hidden')) return $('#ctx').classList.add('hidden');
+    if ($$('.modal').some((m) => !m.classList.contains('hidden'))) return closeModals();
+    if (document.activeElement === $('#search') && query) { $('#search').value = ''; query = ''; return renderGrid(); }
+    stopAll();
+  }
+  if (e.code === 'Enter' && !$('#editModal').classList.contains('hidden') && document.activeElement.tagName === 'INPUT') $('#edSave').click();
+});
+
+// window controls
+$('#minBtn').onclick = () => window.gb.win.min();
+$('#maxBtn').onclick = () => window.gb.win.max();
+$('#closeBtn').onclick = () => window.gb.win.close();
+$('#pinBtn').onclick = () => { S().pinned = !S().pinned; window.gb.win.top(S().pinned); $('#pinBtn').classList.toggle('on', S().pinned); toast(S().pinned ? 'Always on top: on' : 'Always on top: off'); save(); };
+$('.titlebar').addEventListener('dblclick', (e) => { if (!e.target.closest('.win-btns')) window.gb.win.max(); });
+
+/* ---------------- updates ---------------- */
+let updDismissed = false;
+function showUpd(u) {
+  const bar = $('#updBar');
+  const status = $('#updStatus');
+  if (u.state === 'checking') { status.textContent = 'Checking…'; return; }
+  if (u.state === 'none') { status.textContent = "You're on the latest version ✓"; return; }
+  if (u.state === 'error') { status.textContent = "Couldn't check for updates right now"; console.warn('update error', u.message); return; }
+  if (u.state === 'downloading') {
+    if (u.version) { bar.dataset.ver = u.version; $('#updSub').textContent = u.notes || ''; }
+    const v = bar.dataset.ver ? ' v' + bar.dataset.ver : '';
+    status.textContent = `Downloading${v}… ${u.percent || 0}%`;
+    $('#updTitle').textContent = `Downloading update${v}… ${u.percent || 0}%`;
+    $('#updProg').style.width = (u.percent || 0) + '%';
+    bar.classList.remove('ready'); $('#updGo').classList.add('hidden');
+    if (!updDismissed) bar.classList.remove('hidden');
+    return;
+  }
+  if (u.state === 'ready') {
+    const v = u.version || bar.dataset.ver || '';
+    status.textContent = `v${v} is ready, restart to install`;
+    $('#updTitle').textContent = `SFXNOTFOUND v${v} is ready`;
+    $('#updSub').textContent = u.notes || 'Restart to get the new version.';
+    bar.classList.add('ready'); $('#updGo').classList.remove('hidden');
+    updDismissed = false; bar.classList.remove('hidden');
+  }
+}
+window.gb.onUpdate(showUpd);
+$('#updGo').addEventListener('click', () => { stopAll(); $('#updTitle').textContent = 'Restarting…'; window.gb.installUpdate(); });
+$('#updX').addEventListener('click', () => {
+  updDismissed = true; $('#updBar').classList.add('hidden');
+  if ($('#updBar').classList.contains('ready')) toast('It will install next time you close SFXNOTFOUND');
+});
+$('#updCheck').addEventListener('click', async () => {
+  $('#updStatus').textContent = 'Checking…';
+  const r = await window.gb.checkUpdate();
+  if (r && r.state === 'dev') $('#updStatus').textContent = 'Dev mode, updates only work in the installed app';
+  if (r && r.state === 'error') $('#updStatus').textContent = "Couldn't check for updates right now";
+});
+
+/* ---------------- boot ---------------- */
+(async function init() {
+  lib = await window.gb.getLibrary();
+  lib.sounds = lib.sounds || [];
+  lib.settings = { ...defaults, ...(lib.settings || {}) };
+  $('#masterVol').value = Math.round(S().masterVol * 100); setRangeFill($('#masterVol'));
+  $('#masterVolVal').textContent = $('#masterVol').value + '%';
+  if (S().pinned) { window.gb.win.top(true); $('#pinBtn').classList.add('on'); }
+  renderAll();
+  $('#verLbl').textContent = 'v' + await window.gb.version();
+  await applyOutputs();
+  syncHotkeys();
+  requestAnimationFrame(tick);
+  // fill in durations for anything missing
+  for (const s of lib.sounds) if (!s.duration) { s.duration = await probeDuration(s); }
+  renderGrid(); save();
+})();
