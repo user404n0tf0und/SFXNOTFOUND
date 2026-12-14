@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.1
+
+### Fixed
+- Fixed an issue where playing two or more sounds at the same time caused audible distortion. Measured output exceeded the maximum level on up to 26% of samples. Audio is now passed through a limiter before output.
+- Fixed an issue where setting a sound's volume above 100% caused the same distortion.
+
 ## 1.3.0
 
 ### Fixed

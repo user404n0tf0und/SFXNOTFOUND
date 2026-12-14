@@ -55,6 +55,23 @@ const trimEnd = (s, dur) => (s.end && s.end > trimStart(s) ? Math.min(s.end, dur
 const isTrimmed = (s) => (s.start || 0) > 0.01 || (s.end || 0) > 0;
 const clipLength = (s) => Math.max(0, trimEnd(s, s.duration) - trimStart(s));
 
+// Master bus per output: limiter so overlapping/boosted sounds don't clip (that's the crunchy distortion),
+// plus a soft safety clipper for extreme pile-ups. Below the threshold the sound passes through untouched.
+function softClipCurve() {
+  const n = 4096, c = new Float32Array(n), k = 0.9;
+  for (let i = 0; i < n; i++) { const x = (i / (n - 1)) * 2 - 1, a = Math.abs(x); c[i] = a <= k ? x : Math.sign(x) * (k + (1 - k) * Math.tanh((a - k) / (1 - k))); }
+  return c;
+}
+function busFor(ctx) {
+  if (ctx._bus) return ctx._bus;
+  const lim = ctx.createDynamicsCompressor();
+  lim.threshold.value = -6; lim.knee.value = 4; lim.ratio.value = 12; lim.attack.value = 0.003; lim.release.value = 0.25;
+  const clip = ctx.createWaveShaper(); clip.curve = softClipCurve(); clip.oversample = '4x';
+  lim.connect(clip).connect(ctx.destination);
+  ctx._bus = lim; ctx._out = clip;
+  return lim;
+}
+
 function makeNode(ctx, sound, vol) {
   const el = new Audio();
   el.crossOrigin = 'anonymous';
@@ -68,7 +85,7 @@ function makeNode(ctx, sound, vol) {
   const src = ctx.createMediaElementSource(el);
   const gain = ctx.createGain();
   gain.gain.value = vol;
-  src.connect(gain).connect(ctx.destination);
+  src.connect(gain).connect(busFor(ctx));
   return { el, gain, ctx };
 }
 
